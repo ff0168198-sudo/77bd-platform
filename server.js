@@ -1,3 +1,4 @@
+// lang: JavaScript, file: server.js, target: Node.js 20+, Railway
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -7,6 +8,7 @@ import pg from 'pg';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcrypt';
 import { v4 as uuidv4 } from 'uuid';
+import { readFileSync } from 'fs';
 
 const app = express();
 const { Pool } = pg;
@@ -261,6 +263,46 @@ app.post('/api/seamless/credit', async (req, res) => {
     await client.query('ROLLBACK');
     res.status(500).json({ error: e.message });
   } finally { client.release(); }
+});
+
+// ── SEED ENDPOINT ───────────────────
+app.get('/run-seed', async (req, res) => {
+  try {
+    const schema = readFileSync('./schema.sql', 'utf8');
+    await db.query(schema);
+
+    const hash = await bcrypt.hash('Admin@77BD#2026', 12);
+    await db.query(
+      `INSERT INTO admins (username,password_hash,role) VALUES ('superadmin',$1,'superadmin') ON CONFLICT (username) DO NOTHING`,
+      [hash]
+    );
+
+    const games = [
+      ['spribe_aviator','Aviator','SPRIBE','crash','https://demo.spribe.io/games/aviator',true,1],
+      ['jili_superace','Super Ace','JILI','slot','',true,2],
+      ['jili_boxing','Boxing King','JILI','slot','',false,3],
+      ['jili_fortune','Fortune Gems','JILI','slot','',false,4],
+      ['pp_gates','Gates of Olympus','PP','slot','',false,5],
+      ['pp_sweet','Sweet Bonanza','PP','slot','',false,6],
+      ['evo_crazytime','Crazy Time','Evolution','live','',true,7],
+      ['evo_baccarat','Speed Baccarat','Evolution','live','',false,8],
+      ['evo_roulette','Lightning Roulette','Evolution','live','',false,9],
+      ['jili_fish','Fish World','JILI','fishing','',false,10],
+      ['ka_ocean','Ocean King','KA Gaming','fishing','',false,11],
+      ['jili_mega','Mega Fishing','JILI','fishing','',false,12],
+    ];
+
+    for (const [id,name,provider,category,iframe_url,is_featured,sort_order] of games) {
+      await db.query(
+        `INSERT INTO games (id,name,provider,category,iframe_url,is_featured,sort_order,is_active) VALUES ($1,$2,$3,$4,$5,$6,$7,true) ON CONFLICT (id) DO NOTHING`,
+        [id,name,provider,category,iframe_url,is_featured,sort_order]
+      );
+    }
+
+    res.json({ success: true, message: 'Seeded! superadmin / Admin@77BD#2026' });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
 });
 
 // ── HEALTH CHECK ────────────────────

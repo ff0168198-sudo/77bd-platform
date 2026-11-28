@@ -26,8 +26,6 @@ await redis.connect();
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(cors({ origin: '*', credentials: true }));
 app.use(express.json());
-app.use(rateLimit({ windowMs: 15 * 60 * 1000, max: 200 }));
-
 // ── AUTH MIDDLEWARE ─────────────────
 export const auth = async (req, res, next) => {
   const h = req.headers.authorization;

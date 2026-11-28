@@ -20,13 +20,20 @@ export const db = new Pool({
 // ── REDIS ───────────────────────────
 export const redis = createClient({ url: process.env.REDIS_URL });
 redis.on('error', e => console.error('Redis:', e));
-await redis.connect();
+if (!redis.isOpen) {
+  redis.connect().catch(console.error);
+}
 
 // ── MIDDLEWARE ──────────────────────
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(cors({ origin: '*', credentials: true }));
 app.use(express.json());
 app.use(rateLimit({ windowMs: 15 * 60 * 1000, max: 200 }));
+
+// ── HEALTH CHECK ────────────────────
+app.get('/', (req, res) => {
+  res.json({ status: 'Server is running!' });
+});
 
 // ── AUTH MIDDLEWARE ─────────────────
 export const auth = async (req, res, next) => {
@@ -193,82 +200,18 @@ app.post('/api/game/launch', auth, async (req, res) => {
   );
 
   await redis.setEx(`session:${sessionToken}`, 86400, JSON.stringify({
-    userId: req.userId, gameId: game_id, sessionId: session.rows[0].id
+    userId: req.userId,
+    gameId: game_id,
+    sessionId: session.rows[0].id
   }));
 
-  const gameUrl = game.rows[0].iframe_url
-    ? `${game.rows[0].iframe_url}?token=${sessionToken}`
-    : null;
-
-  res.json({ url: gameUrl, session_id: session.rows[0].id, session_token: sessionToken });
+  res.json({ sessionToken, game: game.rows[0] });
 });
 
-// ── SEAMLESS WALLET CALLBACKS ───────
-app.post('/api/seamless/balance', async (req, res) => {
-  const s = await redis.get(`session:${req.body.token}`);
-  if (!s) return res.status(401).json({ error: 'invalid session' });
-  const { userId } = JSON.parse(s);
-  const w = await db.query('SELECT balance FROM wallets WHERE user_id=$1', [userId]);
-  res.json({ balance: parseFloat(w.rows[0].balance), currency: 'BDT' });
-});
+// ── SERVER & VERCEL EXPORT ──────────
+if (process.env.NODE_ENV !== 'production') {
+  const PORT = process.env.PORT || 3000;
+  app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+}
 
-app.post('/api/seamless/debit', async (req, res) => {
-  const s = await redis.get(`session:${req.body.token}`);
-  if (!s) return res.status(401).json({ error: 'invalid session' });
-  const { userId, gameId, sessionId } = JSON.parse(s);
-  const { amount } = req.body;
-
-  const client = await db.connect();
-  try {
-    await client.query('BEGIN');
-    const w = await client.query('SELECT balance FROM wallets WHERE user_id=$1 FOR UPDATE', [userId]);
-    const bal = parseFloat(w.rows[0].balance);
-    if (bal < amount) throw new Error('insufficient balance');
-    const newBal = bal - amount;
-    await client.query('UPDATE wallets SET balance=$1 WHERE user_id=$2', [newBal, userId]);
-    await client.query(
-      `INSERT INTO transactions (user_id,type,amount,balance_before,balance_after,status) VALUES ($1,'bet',$2,$3,$4,'completed')`,
-      [userId, amount, bal, newBal]
-    );
-    await client.query('COMMIT');
-    res.json({ balance: newBal, transaction_id: uuidv4() });
-  } catch (e) {
-    await client.query('ROLLBACK');
-    res.status(400).json({ error: e.message });
-  } finally { client.release(); }
-});
-
-app.post('/api/seamless/credit', async (req, res) => {
-  const s = await redis.get(`session:${req.body.token}`);
-  if (!s) return res.status(401).json({ error: 'invalid session' });
-  const { userId } = JSON.parse(s);
-  const { amount } = req.body;
-
-  const client = await db.connect();
-  try {
-    await client.query('BEGIN');
-    const w = await client.query('SELECT balance FROM wallets WHERE user_id=$1 FOR UPDATE', [userId]);
-    const bal = parseFloat(w.rows[0].balance);
-    const newBal = bal + amount;
-    await client.query('UPDATE wallets SET balance=$1 WHERE user_id=$2', [newBal, userId]);
-    await client.query(
-      `INSERT INTO transactions (user_id,type,amount,balance_before,balance_after,status) VALUES ($1,'win',$2,$3,$4,'completed')`,
-      [userId, amount, bal, newBal]
-    );
-    await client.query('COMMIT');
-    res.json({ balance: newBal, transaction_id: uuidv4() });
-  } catch (e) {
-    await client.query('ROLLBACK');
-    res.status(500).json({ error: e.message });
-  } finally { client.release(); }
-});
-
-// ── HEALTH CHECK ────────────────────
-app.get('/health', (req, res) => res.json({ status: 'ok', time: new Date() }));
-
-// ── ADMIN ROUTES ────────────────────
-import adminRouter from './routes/admin.js';
-app.use('/api/admin', adminRouter);
-
-const PORT = process.env.PORT || 3001;
-app.listen(PORT, () => console.log(`77BD API running on :${PORT}`));
+export default app;
